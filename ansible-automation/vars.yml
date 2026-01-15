@@ -1,0 +1,9 @@
+# Sentry variables
+sentry_port: 9000
+
+public_ip: ""
+
+
+ansible_user: ubuntu
+ansible_become: yes
+ansible_ssh_private_key_file: /path/to/private_key.pem

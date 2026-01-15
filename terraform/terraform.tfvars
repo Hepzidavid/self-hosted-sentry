@@ -1,0 +1,8 @@
+resource_group_name = "rg-infra"
+vnet_name           = "vnet-main"
+subnet_name         = "subnet-net"
+public_ip_name      = "sentry-ip"
+nsg_name            = "nsg-vm"
+nic_name            = "nic-vm"
+vm_name             = "sentry-vm"
+vm_size             = "Standard_E4ads_v5"

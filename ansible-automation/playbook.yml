@@ -1,0 +1,132 @@
+- hosts: sentry_hosts
+  become: yes
+  vars_files:
+    - vars.yml
+    - secrets.yml
+
+  tasks:
+
+    - name: Remove conflicting Docker packages
+      apt:
+        name: "{{ item }}"
+        state: absent
+      loop:
+        - docker.io
+        - docker-compose
+        - docker-compose-v2
+        - docker-doc
+        - podman-docker
+        - containerd
+        - runc
+      ignore_errors: yes
+
+    - name: Install prerequisites
+      apt:
+        name: "{{ item }}"
+        state: present
+      loop:
+        - ca-certificates
+        - curl
+        - gnupg
+        - lsb-release
+
+    - name: Create Docker keyrings directory
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: 0755
+
+    - name: Add Docker GPG key
+      get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: '0644'
+
+    - name: Add Docker repository
+      copy:
+        dest: /etc/apt/sources.list.d/docker.sources
+        content: |
+          Types: deb
+          URIs: https://download.docker.com/linux/ubuntu
+          Suites: {{ ansible_lsb.codename }}
+          Components: stable
+          Signed-By: /etc/apt/keyrings/docker.asc
+
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+
+    - name: Install Docker & Compose
+      apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+
+    - name: Start and enable Docker
+      systemd:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Add current user to Docker group
+      user:
+        name: "{{ ansible_user }}"
+        groups: docker
+        append: yes
+
+    - name: Clone Sentry repo
+      git:
+        repo: https://github.com/getsentry/self-hosted.git
+        dest: /home/ubuntu/self-hosted
+        version: master
+
+    - name: Ensure system.url-prefix is set in config.yaml
+      blockinfile:
+       path: /home/ubuntu/self-hosted/sentry/config.example.yml
+       block: "{{ lookup('template', 'templates/sentry_url_block.j2') }}"
+       marker: "# {mark} ANSIBLE MANAGED BLOCK"
+
+    - name: Append Sentry configuration to sentry.conf.py
+      blockinfile:
+        path: /home/ubuntu/self-hosted/sentry/sentry.conf.example.py
+        block: "{{ lookup('template', 'templates/sentry_config_block.j2') }}"
+        marker: "# {mark} ANSIBLE MANAGED BLOCK"
+
+    - name: Run Sentry installer (this may take around 20 minutes)
+      shell: ./install.sh --skip-user-creation
+      args:
+        chdir: /home/ubuntu/self-hosted
+        executable: /bin/bash
+      environment:
+        REPORT_SELF_HOSTED_ISSUES: "0"
+
+    - name: Start Sentry Docker containers  (initial startup can take around 15 minutes)
+      command: docker compose up --wait -d
+      args:
+        chdir: /home/ubuntu/self-hosted
+
+    - name: Create Sentry Admin User
+      command: >
+        docker compose run --rm web createuser
+        --email "{{ sentry_admin_email }}"
+        --password "{{ sentry_admin_password }}"
+        --superuser
+        --no-input
+      args:
+        chdir: /home/ubuntu/self-hosted
+      register: user_creation
+      failed_when:
+        - user_creation.rc != 0
+        - "'already exists' not in user_creation.stderr"
+        - "'already exists' not in user_creation.stdout"
+      changed_when: "'Created user' in user_creation.stdout"
+
+    - name: Wait for Sentry web container
+      wait_for:
+        host: 127.0.0.1
+        port: "{{ sentry_port }}"
+        timeout: 60
